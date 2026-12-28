@@ -645,7 +645,115 @@ function importSQL(ev){
 }
 function copyRlsSql(){navigator.clipboard?.writeText($('rlsSqlBox').textContent);alert('SQL कपि भयो।');}
 
-(async function init(){
+(async function init()
+ <script>
+(() => {
+  const ADMIN_EMAIL = 'navarajupadhayaya7@gmail.com';
+  let messRealtimeChannel = null;
+
+  function currentUserEmail() {
+    return String(
+      window.db?.auth?.user?.email ||
+      window.db?.auth?.email ||
+      ''
+    ).toLowerCase().trim();
+  }
+
+  function isAllowedAdmin() {
+    return Boolean(window.db?.auth?.isCloud && currentUserEmail() === ADMIN_EMAIL);
+  }
+
+  function ensureGateDom() {
+    let gate = document.getElementById('authGateCard');
+    if (!gate) {
+      gate = document.createElement('div');
+      gate.id = 'authGateCard';
+      gate.className = 'card';
+      gate.style.cssText = 'display:none;text-align:center;padding:24px;margin:12px auto;max-width:420px;';
+      document.body.prepend(gate);
+    }
+    gate.innerHTML = `
+      <h3 style="margin-top:0;">Admin लगइन आवश्यक छ</h3>
+      <p style="color:#555;">यो रिपोर्ट, हाजिरी र खर्च केवल Admin खाता (${ADMIN_EMAIL}) बाट मात्र खुल्छ।</p>
+      <button type="button" onclick="typeof openLoginModal==='function'&&openLoginModal()" style="background:#0b7a3e;color:#fff;border:0;padding:10px 16px;border-radius:8px;cursor:pointer;">
+        Google बाट Login गर्नुहोस्
+      </button>
+    `;
+    return gate;
+  }
+
+  function setProtectedVisibility(allowed) {
+    const gate = ensureGateDom();
+    const hideSelectors = [
+      '.summary', '.pool-summary', '#summaryCard', '#reportSection',
+      '.credit-box', '#creditSection', '.expense-list', '#expenseSection',
+      '.bottom-nav', '#syncBtn', '#pdfBtn', '#sqlBtn', '#restoreBtn'
+    ];
+    document.querySelectorAll(hideSelectors.join(',')).forEach((el) => {
+      if (!el.closest('#loginModal') && !el.closest('.modal')) {
+        el.style.display = allowed ? '' : 'none';
+      }
+    });
+    gate.style.display = allowed ? 'none' : 'block';
+  }
+
+  function subscribeRealtime() {
+    const sb = typeof getSb === 'function' ? getSb() : window.sb;
+    if (!sb || !isAllowedAdmin() || messRealtimeChannel) return;
+    messRealtimeChannel = sb
+      .channel('mess-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, () => {
+        if (typeof pullFromSupabase === 'function') pullFromSupabase();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'meal_attendance' }, () => {
+        if (typeof pullFromSupabase === 'function') pullFromSupabase();
+      })
+      .subscribe();
+  }
+
+  window.applyAuthGate = function applyAuthGate() {
+    const allowed = isAllowedAdmin();
+    setProtectedVisibility(allowed);
+    if (!allowed) {
+      if (window.db && typeof window.db === 'object') {
+        window.db.members = [];
+        window.db.attendance = [];
+        window.db.expenses = [];
+      }
+      if (typeof openLoginModal === 'function') openLoginModal();
+    } else {
+      subscribeRealtime();
+      if (typeof renderAll === 'function') renderAll();
+    }
+  };
+
+  window.logoutEverywhere = async function logoutEverywhere() {
+    try {
+      const sb = typeof getSb === 'function' ? getSb() : window.sb;
+      if (sb?.auth?.signOut) await sb.auth.signOut();
+    } catch (_) {}
+    if (messRealtimeChannel) {
+      try { messRealtimeChannel.unsubscribe(); } catch (_) {}
+      messRealtimeChannel = null;
+    }
+    Object.keys(localStorage)
+      .filter((k) => k.startsWith('mess_') || k.includes('hisab'))
+      .forEach((k) => localStorage.removeItem(k));
+    if (window.db && typeof window.db === 'object') {
+      window.db.auth = { isCloud: false, user: null, role: null, localAdmin: false };
+      window.db.members = [];
+      window.db.attendance = [];
+      window.db.expenses = [];
+    }
+    window.applyAuthGate();
+  };
+
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+  window.addEventListener('DOMContentLoaded', () => setTimeout(window.applyAuthGate, 150));
+})();
+</script>{
   fillYM('sy','sm');fillYM('ay','am');fillYM('ey','em');fillDay();
   $('ey').addEventListener('change',fillDay);$('em').addEventListener('change',fillDay);
   $('splitMode').value=db.settings.splitMode||'fixed25';
