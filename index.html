@@ -753,8 +753,7 @@ function copyRlsSql(){navigator.clipboard?.writeText($('rlsSqlBox').textContent)
   }
   window.addEventListener('DOMContentLoaded', () => setTimeout(window.applyAuthGate, 150));
 })();
-</script>{
-  fillYM('sy','sm');fillYM('ay','am');fillYM('ey','em');fillDay();
+</script>{fillYM('sy','sm');fillYM('ay','am');fillYM('ey','em');fillDay();
   $('ey').addEventListener('change',fillDay);$('em').addEventListener('change',fillDay);
   $('splitMode').value=db.settings.splitMode||'fixed25';
   refreshMemberSelectors();updateAuthUI();renderAll();
