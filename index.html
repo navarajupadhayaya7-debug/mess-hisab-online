@@ -314,6 +314,7 @@ function defaultState(){
 let db=loadDB();
 let sbClient=null;
 let messRealtimeChannel=null;
+let pullTimer=null;
 
 function loadDB(){
   try{
@@ -338,7 +339,7 @@ function previewExpenseFile(ev){
 }
 function clearPendingFile(){pendingFile=null;if($('efile'))$('efile').value='';if($('efilePreview'))$('efilePreview').innerHTML='';}
 function viewExpFile(id){
-  const row=db.expenses.find(x=>x.id===id); if(!row||!row.file_url)return;
+  const row=db.expenses.find(x=>String(x.id)===String(id)); if(!row||!row.file_url)return;
   $('fileModalTitle').textContent=row.file_name||'बिल';
   const isPdf=(row.file_type||'').includes('pdf')||String(row.file_url).includes('application/pdf');
   $('fileModalBody').innerHTML=isPdf
@@ -367,12 +368,18 @@ function isAllowedAdmin(){
   return Boolean(isSignedInUser() && currentEmail()===ADMIN_EMAIL);
 }
 
+function schedulePullFromSupabase(delay=500){
+  if(!isSignedInUser()) return;
+  clearTimeout(pullTimer);
+  pullTimer=setTimeout(()=>pullFromSupabase(),delay);
+}
+
 function subscribeRealtime(){
   const sb=getSb();
   if(!sb||!isSignedInUser()||messRealtimeChannel) return;
   messRealtimeChannel=sb.channel('mess-live')
-    .on('postgres_changes',{event:'*',schema:'public',table:'expenses'},()=>pullFromSupabase())
-    .on('postgres_changes',{event:'*',schema:'public',table:'meal_attendance'},()=>pullFromSupabase())
+    .on('postgres_changes',{event:'*',schema:'public',table:'expenses'},()=>schedulePullFromSupabase(500))
+    .on('postgres_changes',{event:'*',schema:'public',table:'meal_attendance'},()=>schedulePullFromSupabase(500))
     .subscribe();
 }
 
@@ -404,9 +411,9 @@ function applyAuthGate(){
   if(!signedIn){
     db.attendance=[];
     db.expenses=[];
-    if($('report')) $('report').innerHTML='';
-    if($('creditList')) $('creditList').innerHTML='';
-    if($('elist')) $('elist').innerHTML='';
+    if($('report'))$('report').innerHTML='';
+    if($('creditList'))$('creditList').innerHTML='';
+    if($('elist'))$('elist').innerHTML='';
   }else{
     if(!admin && $('tab-settings')?.classList.contains('active')){
       showTab('summary',document.querySelector('.bottom-nav button'));
@@ -442,6 +449,7 @@ async function signOutAll(){
     try{messRealtimeChannel.unsubscribe();}catch(_){}
     messRealtimeChannel=null;
   }
+  clearTimeout(pullTimer);
   Object.keys(localStorage)
     .filter(k=>k===STORAGE_KEY||k.startsWith('mess_')||k.startsWith('sb-'))
     .forEach(k=>localStorage.removeItem(k));
@@ -480,8 +488,7 @@ function fillYM(yid,mid){
   $(mid).innerHTML=months.map((x,i)=>`<option value="${i}" ${i==now.m?'selected':''}>${x}</option>`).join('');
 }
 function fillDay(){
-  const max=days[$('ey').value][$('em').value];
-  $('ed').innerHTML=Array.from({length:max},(_,i)=>`<option ${i+1==now.d?'selected':''}>${i+1}</option>`).join('');
+  const max=days[$('ey').value][$('em').value];$('ed').innerHTML=Array.from({length:max},(_,i)=>`<option ${i+1==now.d?'selected':''}>${i+1}</option>`).join('');
 }
 function showTab(name,btn){
   if(!isSignedInUser()){applyAuthGate();openLoginModal();return;}
@@ -490,9 +497,9 @@ function showTab(name,btn){
   document.querySelectorAll('.bottom-nav button').forEach(el=>el.classList.remove('active'));
   $('tab-'+name).classList.add('active');
   if(btn) btn.classList.add('active');
+  applyAuthGate();
   if(name==='register') loadRegister();
   if(name==='summary') renderAll();
-  applyAuthGate();
 }
 function toggleShop(){$('shop').style.display=$('paytype').value==='credit'?'block':'none';}
 function togglePart(){$('partBox').style.display=$('etype').value==='some'?'block':'none';}
@@ -550,6 +557,7 @@ async function saveRegister(){
   const y=+$('ay').value,m=+$('am').value,member=$('amember').value,max=days[y][m];
   const inserts=[];
   const upserts=[];
+  const deletes=[];
   for(let d=1;d<=max;d++){
     const dt=bsToAd(y,m,d);
     for(const shift of ['बिहान','बेलुका']){
@@ -559,8 +567,12 @@ async function saveRegister(){
       const mv=+mEl.value, sv=+sEl.value;
       const idx=db.attendance.findIndex(x=>x.member_name===member&&x.att_date===dt&&x.shift===shift);
       if(idx>=0 && !admin) continue;
-      if(mv===0&&sv===0){if(idx>=0&&admin)db.attendance.splice(idx,1);}
-      else{
+      if(mv===0&&sv===0){
+        if(idx>=0&&admin){
+          db.attendance.splice(idx,1);
+          deletes.push({member_name:member,att_date:dt,shift});
+        }
+      }else{
         const row={member_name:member,att_date:dt,shift,meal_val:mv,snack_val:sv};
         if(idx>=0){db.attendance[idx]=row;upserts.push(row);}
         else{db.attendance.push(row);inserts.push(row);upserts.push(row);}
@@ -571,245 +583,12 @@ async function saveRegister(){
   if(isSignedInUser()){
     const sb=getSb();
     if(sb){
-      if(admin && upserts.length){
-        await sb.from('meal_attendance').upsert(upserts,{onConflict:'member_name,att_date,shift'});
-      }else if(!admin && inserts.length){
-        const {error}=await sb.from('meal_attendance').insert(inserts);
-        if(error) alert('Cloud मा हाजिरी सेभ गर्न सकिएन: '+error.message);
-      }
-    }
-  }
-  alert('नयाँ हाजिरी सुरक्षित भयो। (सेभ भइसकेको सच्याउन Admin चाहिन्छ)');
-  loadRegister();
-  renderAll();
-}
-
-async function addExp(){
-  if(!isSignedInUser()){alert('Login आवश्यक छ।');return;}
-  const credit=$('paytype').value==='credit';
-  const shop=credit?$('shop').value.trim():null;
-  if(credit&&!shop){alert('पसलको नाम हाल्नुहोस्');return;}
-  const title=$('etitle').value.trim(),amount=+$('eamount').value;
-  if(!title||amount<=0){alert('सामान र रकम हाल्नुहोस्');return;}
-  let parts=null;
-  if($('etype').value==='some'){
-    const chosen=[...document.querySelectorAll('.partchk:checked')].map(c=>c.value);
-    if(!chosen.length){alert('सदस्य छान्नुहोस्');return;}
-    parts=chosen.join('|');
-  }
-  let fileUrl=null,fileName=null,fileType=null;
-  if(pendingFile){
-    fileName=pendingFile.name;fileType=pendingFile.type||'application/octet-stream';
-    const sb=isSignedInUser()?getSb():null;
-    if(sb){
-      const safeName=Date.now()+'_'+fileName.replace(/[^a-zA-Z0-9._-]/g,'_');
-      const {error:upErr}=await sb.storage.from('mess-bills').upload(safeName,pendingFile,{upsert:false});
-      if(!upErr){fileUrl=sb.storage.from('mess-bills').getPublicUrl(safeName).data?.publicUrl||null;}
-      else fileUrl=await readFileAsDataUrl(pendingFile);
-    }else fileUrl=await readFileAsDataUrl(pendingFile);
-  }
-  const id=Date.now();
-  const row={id,member_name:$('emember').value,exp_date:bsToAd(+$('ey').value,+$('em').value,+$('ed').value),title,amount,participants:parts,is_credit:credit,shop_name:shop,credit_paid:false,paid_by:null,paid_at:null,file_url:fileUrl,file_name:fileName,file_type:fileType};
-  db.expenses.push(row);
-  $('etitle').value='';$('eamount').value='';$('shop').value='';clearPendingFile();
-  saveDB();
-  if(isSignedInUser()){
-    const sb=getSb();
-    if(sb){
-      const {error}=await sb.from('expenses').insert({member_name:row.member_name,exp_date:row.exp_date,title:row.title,amount:row.amount,participants:row.participants,is_credit:row.is_credit,shop_name:row.shop_name,credit_paid:false});
-      if(error) alert('Local Save भयो, Cloud मा त्रुटि: '+error.message);
-    }
-  }
-  alert('खर्च Save भयो');renderAll();
-}
-
-async function payCredit(id){
-  if(!isAllowedAdmin()){alert('उधारो तिरेको मार्क गर्न Admin Login आवश्यक छ।');return;}
-  const payer=prompt('उधारो कसले तिर्नुभयो?',db.members[0]||'');if(payer===null)return;
-  const row=db.expenses.find(x=>x.id===id);if(!row)return;
-  row.credit_paid=true;row.paid_by=payer.trim()||row.member_name;row.paid_at=new Date().toISOString().slice(0,10);
-  saveDB();
-  if(isAllowedAdmin()){const sb=getSb();if(sb)await sb.from('expenses').update({credit_paid:true,paid_by:row.paid_by,paid_at:row.paid_at}).eq('id',id);}
-  renderAll();
-}
-async function editExp(id){
-  if(!isAllowedAdmin()){alert('सेभ भइसकेको खर्च सच्याउन Admin Login आवश्यक छ।');return;}
-  const row=db.expenses.find(x=>x.id===id);if(!row)return;
-  const t=prompt('सामान',row.title);if(t===null)return;
-  const a=prompt('रकम',row.amount);if(a===null)return;
-  row.title=t.trim()||row.title;row.amount=+a;
-  saveDB();
-  if(isAllowedAdmin()){const sb=getSb();if(sb)await sb.from('expenses').update({title:row.title,amount:row.amount}).eq('id',id);}
-  renderAll();
-}
-async function delExp(id){
-  if(!isAllowedAdmin()){alert('सेभ भइसकेको खर्च हटाउन Admin Login आवश्यक छ।');return;}
-  if(!confirm('हटाउने हो?'))return;
-  db.expenses=db.expenses.filter(x=>x.id!==id);saveDB();
-  if(isAllowedAdmin()){const sb=getSb();if(sb)await sb.from('expenses').delete().eq('id',id);}
-  renderAll();
-}
-
-function renderAll(){
-  if(!isSignedInUser()){applyAuthGate();return;}
-  const admin=isAllowedAdmin();
-  const y=+$('sy').value,m=+$('sm').value;
-  $('printSubtitle').textContent=`${months[m]} ${np(y)}`;
-  const start=bsToAd(y,m,1),end=bsToAd(y,m,days[y][m]);
-  const a=db.attendance.filter(x=>x.att_date>=start&&x.att_date<=end);
-  const e=db.expenses.filter(x=>x.exp_date>=start&&x.exp_date<=end).sort((x,y)=>x.exp_date.localeCompare(y.exp_date));
-  const credits=db.expenses.filter(x=>x.is_credit&&!x.credit_paid);
-
-  const general=e.filter(x=>!x.participants),special=e.filter(x=>x.participants);
-  const totalPool=general.reduce((s,x)=>s+ +x.amount,0);
-  const totalSpecial=special.reduce((s,x)=>s+ +x.amount,0);
-  const totalMeals=a.reduce((s,x)=>s+ +x.meal_val,0);
-  const totalSnacks=a.reduce((s,x)=>s+ +x.snack_val,0);
-
-  let mealPool=totalPool,snackPool=0,mealRate=0,snackRate=0;
-  if(totalSnacks===0) mealRate=totalMeals?totalPool/totalMeals:0;
-  else if(db.settings.splitMode==='fixed25'){
-    snackPool=totalPool*.25;mealPool=totalPool*.75;
-    mealRate=totalMeals?mealPool/totalMeals:0;snackRate=totalSnacks?snackPool/totalSnacks:0;
-  }else{
-    const w=totalMeals+.25*totalSnacks;
-    mealRate=w?totalPool/w:0;snackRate=mealRate*.25;
-    mealPool=mealRate*totalMeals;snackPool=snackRate*totalSnacks;
-  }
-
-  let html=`<div class="summary-grid">
-    <div class="stat"><div class="lbl">साझा पूल</div><div class="val">रु. ${totalPool.toFixed(0)}</div></div>
-    <div class="stat"><div class="lbl">खाना दर</div><div class="val">रु. ${mealRate.toFixed(1)} (${totalMeals})</div></div>
-    <div class="stat"><div class="lbl">खाजा दर</div><div class="val">रु. ${snackRate.toFixed(1)} (${totalSnacks})</div></div>
-    <div class="stat"><div class="lbl">छुट्टै</div><div class="val">रु. ${totalSpecial.toFixed(0)}</div></div>
-  </div><table><tr><th>नाम</th><th>खा.</th><th>खा.</th><th>हालेको</th><th>हिस्सा</th></tr>`;
-
-  db.members.forEach(mem=>{
-    const mv=a.filter(x=>x.member_name===mem).reduce((s,x)=>s+ +x.meal_val,0);
-    const sv=a.filter(x=>x.member_name===mem).reduce((s,x)=>s+ +x.snack_val,0);
-    const sp=special.filter(x=>x.participants.split('|').includes(mem)).reduce((s,x)=>s+ +x.amount/x.participants.split('|').length,0);
-    const paid=e.filter(x=>(!x.is_credit&&x.member_name===mem)||(x.is_credit&&x.credit_paid&&(x.paid_by||x.member_name)===mem)).reduce((s,x)=>s+ +x.amount,0);
-    const due=(mv*mealRate)+(sv*snackRate)+sp-paid;
-    html+=`<tr><td>${escHtml(mem)}</td><td>${mv}</td><td>${sv}</td><td>${paid.toFixed(0)}</td>
-      <td class="${due>0?'pos':'neg'}">${due>0?'+'+due.toFixed(0):'-'+Math.abs(due).toFixed(0)}</td></tr>`;
-  });
-  $('report').innerHTML=html+'</table>';
-
-  const ct=credits.reduce((s,x)=>s+ +x.amount,0);
-  $('creditList').innerHTML=credits.length
-    ? `<div class="pos" style="font-size:12px">जम्मा: रु. ${ct.toFixed(0)}</div>`+credits.map(x=>`
-      <div class="credit-box">
-        <div><b>${escHtml(x.shop_name||'पसल')}</b> — ${escHtml(x.title)} (रु. ${(+x.amount).toFixed(0)})<br><span class="muted">${npDate(x.exp_date)} • ${escHtml(x.member_name)}</span></div>
-        ${admin?`<button class="small" onclick="payCredit(${x.id})">तिर्‍यो</button>`:''}
-      </div>`).join('')
-    : '<p class="muted">उधारो बाँकी छैन।</p>';
-
-  $('elist').innerHTML=e.length
-    ? `<table><tr><th>मिति</th><th>विवरण</th><th>रु.</th><th></th></tr>`+e.map(x=>`
-      <tr>
-        <td>${npDate(x.exp_date)}</td>
-        <td><b>${escHtml(x.title)}</b><br><span class="muted">${escHtml(x.member_name)}${x.is_credit?' (उधारो)':''}</span></td>
-        <td>${(+x.amount).toFixed(0)}</td>
-        <td class="no-print">
-          ${x.file_url?`<button class="small sec" onclick="viewExpFile(${x.id})">बिल</button>`:''}
-          ${admin?`<button class="small blue" onclick="editExp(${x.id})">✏</button><button class="small danger" onclick="delExp(${x.id})">🗑</button>`:''}
-        </td>
-      </tr>`).join('')+'</table>'
-    : '<p class="muted">खर्च छैन।</p>';
-}
-
-async function pullFromSupabase(){
-  if(!isSignedInUser()){applyAuthGate();return;}
-  const sb=getSb();if(!sb){$('sbStatus').textContent='Supabase छैन';return;}
-  $('sbStatus').textContent='तान्दै...';
-  const [mRes,aRes,eRes]=await Promise.all([
-    sb.from('members').select('*').eq('is_active',true),
-    sb.from('meal_attendance').select('*'),
-    sb.from('expenses').select('*')
-  ]);
-  if(mRes.error||aRes.error||eRes.error){$('sbStatus').textContent='त्रुटि: '+(mRes.error||aRes.error||eRes.error).message;return;}
-  if(mRes.data?.length) db.members=mRes.data.map(r=>r.name);
-  if(aRes.data) db.attendance=aRes.data;
-  if(eRes.data) db.expenses=eRes.data;
-  saveDB();refreshMemberSelectors();loadRegister();renderAll();
-  $('sbStatus').textContent='Cloud बाट Sync भयो।';
-}
-async function pushAllToSupabase(){
-  if(!isAllowedAdmin()){alert('Admin Login आवश्यक छ।');return;}
-  const sb=getSb();if(!sb){$('sbStatus').textContent='Supabase छैन';return;}
-  $('sbStatus').textContent='पठाउँदै...';
-  if(db.members.length) await sb.from('members').upsert(db.members.map(name=>({name,is_active:true})),{onConflict:'name'});
-  if(db.attendance.length) await sb.from('meal_attendance').upsert(db.attendance,{onConflict:'member_name,att_date,shift'});
-  $('sbStatus').textContent='Local → Cloud Push भयो।';
-}
-async function syncAllCloud(){
-  if(!isSignedInUser()){openLoginModal();return;}
-  if(isAllowedAdmin()) await pushAllToSupabase();
-  await pullFromSupabase();
-}
-function exportSQL(){
-  if(!isAllowedAdmin()){alert('Admin Login आवश्यक छ।');return;}
-  const lines=['BEGIN;'];
-  db.members.forEach(m=>lines.push(`INSERT INTO public.members(name,is_active) VALUES(${sqlEsc(m)},TRUE) ON CONFLICT(name) DO NOTHING;`));
-  db.attendance.forEach(r=>lines.push(`INSERT INTO public.meal_attendance(member_name,att_date,shift,meal_val,snack_val) VALUES(${sqlEsc(r.member_name)},${sqlEsc(r.att_date)},${sqlEsc(r.shift)},${+r.meal_val||0},${+r.snack_val||0}) ON CONFLICT(member_name,att_date,shift) DO UPDATE SET meal_val=EXCLUDED.meal_val,snack_val=EXCLUDED.snack_val;`));
-  db.expenses.forEach(r=>lines.push(`INSERT INTO public.expenses(member_name,exp_date,title,amount,participants,is_credit,shop_name,credit_paid,paid_by,paid_at) VALUES(${sqlEsc(r.member_name)},${sqlEsc(r.exp_date)},${sqlEsc(r.title)},${+r.amount||0},${sqlEsc(r.participants)},${r.is_credit?'TRUE':'FALSE'},${sqlEsc(r.shop_name)},${r.credit_paid?'TRUE':'FALSE'},${sqlEsc(r.paid_by)},${sqlEsc(r.paid_at)});`));
-  lines.push('COMMIT;');
-  const blob=new Blob([lines.join('\n')],{type:'text/sql;charset=utf-8'});
-  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='mess_hisab_backup.sql';a.click();
-}
-function importSQL(ev){
-  if(!isAllowedAdmin()){alert('Admin Login आवश्यक छ।');return;}
-  const f=ev.target.files?.[0];if(!f)return;
-  const r=new FileReader();
-  r.onload=()=>{
-    const txt=String(r.result||'');
-    const expRe=/INSERT INTO public\.expenses\([^)]+\) VALUES\(([^;]+)\);/gi;
-    let m,count=0;
-    while((m=expRe.exec(txt))!==null){
-      const parts=m[1].split(',').map(s=>s.trim().replace(/^'|'$/g,'').replace(/''/g,"'"));
-      if(parts.length>=4){
-        db.expenses.push({id:Date.now()+(count++),member_name:parts[0],exp_date:parts[1],title:parts[2],amount:+parts[3]||0,participants:parts[4]==='NULL'?null:parts[4],is_credit:parts[5]==='TRUE',shop_name:parts[6]==='NULL'?null:parts[6],credit_paid:parts[7]==='TRUE',paid_by:parts[8]==='NULL'?null:parts[8],paid_at:parts[9]==='NULL'?null:parts[9]});
-      }
-    }
-    saveDB();renderAll();alert(`${count} खर्च रिस्टोर भयो।`);
-  };
-  r.readAsText(f);
-}
-function copyRlsSql(){navigator.clipboard?.writeText($('rlsSqlBox').textContent);alert('SQL कपि भयो।');}
-
-(async function init(){
-  fillYM('sy','sm');fillYM('ay','am');fillYM('ey','em');fillDay();
-  $('ey').addEventListener('change',fillDay);
-  $('em').addEventListener('change',fillDay);
-  $('splitMode').value=db.settings.splitMode||'fixed25';
-  refreshMemberSelectors();
-  updateAuthUI();
-  applyAuthGate();
-
-  const sb=getSb();
-  if(sb?.auth?.onAuthStateChange){
-    sb.auth.onAuthStateChange(async(_ev,session)=>{
-      const email=(session?.user?.email||'').toLowerCase().trim();
-      if(session?.user){
-        db.auth={user:email,email,isAdmin:email===ADMIN_EMAIL,isCloud:true};
-        saveDB();
-      }else{
-        db.auth={user:'Guest',email:'',isAdmin:false,isCloud:false};
-      }
-      updateAuthUI();
-      if(isSignedInUser()) await pullFromSupabase();
-      applyAuthGate();
-    });
-  }
-
-  await refreshSession();
-  if(isSignedInUser()) await pullFromSupabase();
-  applyAuthGate();
-
-  if('serviceWorker' in navigator && location.protocol.startsWith('http')){
-    navigator.serviceWorker.register('./sw.js').catch(()=>{});
-  }
-})();
-</script>
-</body>
-</html>
+      if(admin){
+        if(deletes.length){
+          for(const del of deletes){
+            const {error}=await sb.from('meal_attendance')
+              .delete()
+              .eq('member_name',del.member_name)
+              .eq('att_date',del.att_date)
+              .eq('shift',del.shift);
+            if(error){alert('Cloud मा हाजिरी Delete गर्न सकिएन: '+error.message
