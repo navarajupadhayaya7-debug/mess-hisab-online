@@ -764,3 +764,59 @@ function copyRlsSql(){navigator.clipboard?.writeText($('rlsSqlBox').textContent)
 </script>
 </body>
 </html>
+<script>
+(() => {
+  const ADMIN_EMAIL = 'navarajupadhayaya7@gmail.com';
+
+  function isAdmin() {
+    const email = String(window.db?.auth?.user?.email || window.db?.auth?.email || '').toLowerCase().trim();
+    return Boolean(window.db?.auth?.isCloud && email === ADMIN_EMAIL);
+  }
+
+  function hideReportUiForGuest() {
+    const ok = isAdmin();
+    // मुख्य रिपोर्ट कार्ड (मासिक सारांश / उधारो / खर्च सूची) र तल्लो नेभिगेसन
+    document.querySelectorAll('.card, .bottom-nav, nav, #syncBtn, #pdfBtn, #sqlBtn, #restoreBtn').forEach((el) => {
+      if (el.id === 'authGateCard' || el.closest('#loginModal') || el.closest('.modal')) return;
+      // हेडर कार्डलाई छोड्ने (जसमा "मेस हिसाब" र "Login" छ)
+      if (el.querySelector && el.querySelector('#loginBtn, [onclick*="openLoginModal"]')) return;
+      el.style.display = ok ? '' : 'none';
+    });
+
+    let gate = document.getElementById('authGateCard');
+    if (!gate) {
+      gate = document.createElement('div');
+      gate.id = 'authGateCard';
+      gate.className = 'card';
+      gate.style.cssText = 'text-align:center;padding:24px;margin:12px auto;max-width:420px;';
+      const headerCard = document.querySelector('.card');
+      (headerCard ? headerCard.parentNode : document.body).insertBefore(gate, headerCard ? headerCard.nextSibling : null);
+    }
+    gate.style.display = ok ? 'none' : 'block';
+    gate.innerHTML = `
+      <h3 style="margin-top:0;">Admin लगइन आवश्यक छ</h3>
+      <p style="color:#555;margin:8px 0 14px;">मासिक सारांश, उधारो र खर्च सूची केवल Admin (${ADMIN_EMAIL}) का लागि मात्र हो।</p>
+      <button type="button" onclick="typeof openLoginModal==='function'&&openLoginModal()" style="background:#0b7a3e;color:#fff;border:0;padding:10px 16px;border-radius:8px;cursor:pointer;">
+        Google बाट Login गर्नुहोस्
+      </button>
+    `;
+  }
+
+  const prevGate = window.applyAuthGate;
+  window.applyAuthGate = function() {
+    if (typeof prevGate === 'function') prevGate();
+    hideReportUiForGuest();
+  };
+
+  const prevRender = window.renderAll;
+  if (typeof prevRender === 'function') {
+    window.renderAll = function(...args) {
+      const res = prevRender.apply(this, args);
+      hideReportUiForGuest();
+      return res;
+    };
+  }
+
+  setTimeout(hideReportUiForGuest, 200);
+})();
+</script>
