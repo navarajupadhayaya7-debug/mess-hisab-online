@@ -604,7 +604,7 @@ function refreshMemberSelectors(){
   $('partList').innerHTML=db.members.map(m=>`<label><input type="checkbox" class="partchk" value="${escHtml(m)}" checked> ${escHtml(m)}</label>`).join('');
   $('shop').innerHTML='<option value="">पसल छान्नुहोस्</option>'+db.shops.map(n=>`<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
   $('shopList').innerHTML=db.shops.map((n,i)=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid #eee"><span>${escHtml(n)}</span><button class="small danger" onclick="removeShop(${i})">हटाउनुहोस्</button></div>`).join('')||'<p class="muted">अहिलेसम्म पसल थपिएको छैन।</p>';
-  $('memberList').innerHTML=db.members.map((m,i)=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid #eee"><span>${escHtml(m)}</span><button class="small danger" onclick="removeMember(${i})">हटाउनुहोस्</button></div>`).join('');
+  $('memberList').innerHTML=db.members.map((m,i)=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:5px;padding:5px 0;border-bottom:1px solid #eee"><span>${escHtml(m)}</span><span style="white-space:nowrap"><button class="small blue" onclick="editMember(${i})">नाम बदल्नुहोस्</button><button class="small danger" onclick="removeMember(${i})">हटाउनुहोस्</button></span></div>`).join('');
 }
 async function addMember(){
   if(!isAllowedAdmin()){alert('सदस्य थप्न Admin Login आवश्यक छ।');return;}
@@ -615,6 +615,18 @@ async function addMember(){
   if(error){alert('Cloud मा सदस्य थप्न सकिएन: '+error.message);return;}
   db.members.push(name);$('newMemberName').value='';
   saveDB();refreshMemberSelectors();renderAll();
+}
+async function editMember(i){
+  if(!isAllowedAdmin()){alert('सदस्यको नाम बदल्न Admin Login आवश्यक छ।');return;}
+  const oldName=db.members[i];if(!oldName)return;
+  const newName=String(prompt('नयाँ नाम लेख्नुहोस्:',oldName)||'').trim();
+  if(!newName||newName===oldName)return;
+  if(db.members.some((m,j)=>j!==i&&m.toLowerCase()===newName.toLowerCase())){alert('यो नाम पहिले नै सूचीमा छ।');return;}
+  const sb=getSb();if(!sb){alert('Supabase जडान उपलब्ध छैन।');return;}
+  const {error}=await sb.from('members').update({name:newName}).eq('name',oldName);
+  if(error){alert('नाम परिवर्तन गर्न सकिएन: '+error.message);return;}
+  db.members[i]=newName;saveDB();refreshMemberSelectors();renderAll();
+  alert('सदस्यको नाम Cloud मा परिवर्तन भयो।');
 }
 async function removeMember(i){
   if(!isAllowedAdmin()){alert('सदस्य हटाउन Admin Login आवश्यक छ।');return;}
@@ -914,7 +926,7 @@ async function pullFromSupabase(){
     const err=mRes.error||aRes.error||eRes.error||sRes.error;
     if(err) throw err;
     const cloudMembers=(mRes.data||[]).map(r=>r.name||r.member_name).filter(Boolean);
-    db.members=cloudMembers.length?[...new Set(cloudMembers)]:db.members;
+    db.members=[...new Set(cloudMembers)];
     db.attendance=aRes.data||[];
     db.expenses=(eRes.data||[]).map(normalizeExpense);
     db.shops=(sRes.data||[]).map(r=>r.name).filter(Boolean);
