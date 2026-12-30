@@ -1,16 +1,9 @@
 {
   "name": "मेस हिसाब",
   "short_name": "मेस हिसाब",
-  "start_url": "/mess-hisab-online/",
-  "scope": "/mess-hisab-online/",
+  "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#e6ece8",
   "theme_color": "#0b7a3e",
-  "icons": [
-    {
-      "src": "https://cdn.jsdelivr.net/npm/twemoji@14.0.2/assets/svg/1f35a.svg",
-      "sizes": "192x192",
-      "type": "image/svg+xml"
-    }
-  ]
+  "icons": []
 }
