@@ -78,6 +78,17 @@
   }
   .bottom-nav button.active{background:#eef6f0;color:var(--pri)}
   .section{display:none}.section.active{display:block}
+  details.fold{border:1px solid var(--border);border-radius:11px;margin:9px 0;background:#fff;overflow:hidden}
+  details.fold>summary{list-style:none;cursor:pointer;padding:11px 12px;font-size:13px;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:8px;background:#f8fafc}
+  details.fold>summary::-webkit-details-marker{display:none}
+  details.fold>summary:after{content:'＋';color:var(--pri);font-size:16px}
+  details.fold[open]>summary:after{content:'−'}
+  .fold-body{padding:8px 10px;border-top:1px solid var(--border)}
+  .shop-card{border:1px solid #e2e8f0;border-radius:10px;margin:7px 0;overflow:hidden}
+  .shop-card>summary{padding:9px;background:#f8fafc;cursor:pointer;font-size:12px;font-weight:700;list-style:none}
+  .shop-card>summary::-webkit-details-marker{display:none}
+  .shop-meta{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 9px;font-size:11px}
+  .filter-row{display:grid;grid-template-columns:1fr 1fr;gap:6px}
   .print-only{display:none}
   pre{background:#0f172a;color:#e2e8f0;padding:10px;border-radius:10px;overflow-x:auto;font-size:10.5px;line-height:1.4}
   @media print{
@@ -88,10 +99,13 @@
     .card{border:none;padding:0;margin:0}
     #tab-summary{display:block!important}
     .print-only{display:block!important;margin-bottom:10px}
+    details.fold,details.shop-card{display:block!important} details.fold>.fold-body,details.shop-card>*:not(summary){display:block!important}
+    details.fold>summary,details.shop-card>summary{display:block!important}
     table{font-size:10.5pt}
     th,td{border:1px solid #333;padding:5px}
   }
 </style>
+<!-- Updated combined build: 2026-12-31; preserves existing Supabase records -->
 </head>
 <body>
 <div class="app-shell">
@@ -131,10 +145,26 @@
           <select id="sm" onchange="renderAll()"></select>
         </div>
         <div id="report"></div>
-        <h4 style="margin:12px 0 4px;font-size:13px">पसल उधारो तिर्न बाँकी</h4>
-        <div id="creditList"></div>
-        <h4 style="margin:12px 0 4px;font-size:13px">यस महिनाको खर्च सूची</h4>
-        <div id="elist"></div>
+        <details class="fold">
+          <summary><span>पसल उधारो तिर्न बाँकी</span><span class="muted">पसलअनुसार</span></summary>
+          <div class="fold-body" id="creditList"></div>
+        </details>
+        <details class="fold" id="shopStatementFold">
+          <summary><span>पसलअनुसार स्टेटमेन्ट</span><span class="muted">मिति, खरिद, तिरेको र बाँकी</span></summary>
+          <div class="fold-body">
+            <p class="muted">मिति छानेर विवरण हेर्नुहोस्। मिति खाली राखे सबै उधारो कारोबार देखिन्छ।</p>
+            <div class="filter-row no-print">
+              <div><label class="muted">सुरु मिति</label><input type="date" id="shopFrom" onchange="renderShopStatement()"></div>
+              <div><label class="muted">अन्तिम मिति</label><input type="date" id="shopTo" onchange="renderShopStatement()"></div>
+            </div>
+            <div id="shopStatement"></div>
+            <button class="small blue no-print" onclick="window.print()">स्टेटमेन्ट PDF / Print</button>
+          </div>
+        </details>
+        <details class="fold">
+          <summary><span>यस महिनाको खर्च सूची</span><span class="muted">विवरण खोल्नुहोस्</span></summary>
+          <div class="fold-body" id="elist"></div>
+        </details>
       </div>
     </div>
 
@@ -211,11 +241,6 @@
         <h3>उधारो पसलहरूको सूची</h3>
         <div class="row"><input id="newShopName" placeholder="नयाँ पसलको नाम"><button class="small" onclick="addShop()">पसल थप्नुहोस्</button></div>
         <div id="shopList"></div>
-      </div>
-      <div class="card" style="border:1px solid #ef4444">
-        <h3>नयाँ हिसाब सुरु गर्नुहोस्</h3>
-        <p class="muted">यसले Cloud र यस उपकरणबाट सबै पुराना हाजिरी, खर्च र पसलका नाम मेटाउँछ। सदस्यहरूको नाम भने सुरक्षित रहन्छ। यो काम फिर्ता गर्न सकिँदैन।</p>
-        <button class="danger" onclick="clearOldRecordsEverywhere()">पुरानो हाजिरी र खर्च सबै मेटाउनुहोस्</button>
       </div>
       <div class="card">
         <h3>Supabase Cloud</h3>
@@ -327,9 +352,6 @@ DO $$ BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.meal_attendance
 DO $$ BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.expenses; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 COMMIT;
 </pre>
-      </div>
-      <div class="card">
-        <button class="danger" onclick="clearAllData()">सबै लोकल डाटा खाली गर्नुहोस्</button>
       </div>
     </div>
   </div>
@@ -599,10 +621,17 @@ function toggleShop(){$('shopBox').style.display=$('paytype').value==='credit'?'
 function togglePart(){$('partBox').style.display=$('etype').value==='some'?'block':'none';}
 
 function refreshMemberSelectors(){
+  // Cloud refresh हुँदा छानिएको सदस्य/पसल पहिलो नाममा नफर्कियोस्।
+  const keep={
+    amember:$('amember')?.value||'', emember:$('emember')?.value||'', shop:$('shop')?.value||''
+  };
   const opts=db.members.map(m=>`<option value="${escHtml(m)}">${escHtml(m)}</option>`).join('');
   $('amember').innerHTML=opts;$('emember').innerHTML=opts;
+  if(db.members.includes(keep.amember))$('amember').value=keep.amember;
+  if(db.members.includes(keep.emember))$('emember').value=keep.emember;
   $('partList').innerHTML=db.members.map(m=>`<label><input type="checkbox" class="partchk" value="${escHtml(m)}" checked> ${escHtml(m)}</label>`).join('');
   $('shop').innerHTML='<option value="">पसल छान्नुहोस्</option>'+db.shops.map(n=>`<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
+  if(db.shops.includes(keep.shop))$('shop').value=keep.shop;
   $('shopList').innerHTML=db.shops.map((n,i)=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid #eee"><span>${escHtml(n)}</span><button class="small danger" onclick="removeShop(${i})">हटाउनुहोस्</button></div>`).join('')||'<p class="muted">अहिलेसम्म पसल थपिएको छैन।</p>';
   $('memberList').innerHTML=db.members.map((m,i)=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:5px;padding:5px 0;border-bottom:1px solid #eee"><span>${escHtml(m)}</span><span style="white-space:nowrap"><button class="small blue" onclick="editMember(${i})">नाम बदल्नुहोस्</button><button class="small danger" onclick="removeMember(${i})">हटाउनुहोस्</button></span></div>`).join('');
 }
@@ -659,31 +688,7 @@ async function removeShop(i){
   if(error){alert('पसल हटाउन सकिएन: '+error.message);return;}
   db.shops=db.shops.filter(x=>x!==name);saveDB();refreshMemberSelectors();
 }
-async function clearOldRecordsEverywhere(){
-  if(!isAllowedAdmin()){alert('यो काम Admin ले मात्र गर्न सक्छ।');return;}
-  if(!confirm('अन्तिम पुष्टि: सबै पुराना हाजिरी, खर्च र पसलका नाम Cloud तथा यो उपकरणबाट स्थायी रूपमा मेटिनेछन्। सदस्यहरूको नाम सुरक्षित रहनेछ। अगाडि बढ्ने?'))return;
-  if(!confirm('यो काम फिर्ता गर्न सकिँदैन। तपाईंले सदस्यहरूको नाम मात्र राखेर बाँकी सबै मेटाउन निश्चित गर्नुभएको हो?'))return;
-  const sb=getSb();if(!sb){alert('Supabase जडान उपलब्ध छैन। Login गरेर फेरि प्रयास गर्नुहोस्।');return;}
-  isSyncing=true;
-  try{
-    const a=await sb.from('meal_attendance').delete().not('id','is',null);
-    if(a.error)throw a.error;
-    const e=await sb.from('expenses').delete().not('id','is',null);
-    if(e.error)throw e.error;
-    const sh=await sb.from('shop_names').delete().not('name','is',null);
-    if(sh.error)throw sh.error;
-    db.attendance=[];db.expenses=[];db.shops=[];saveDB();refreshMemberSelectors();loadRegister();renderAll();
-    alert('पुरानो हाजिरी र खर्च मेटियो। सदस्यहरूको नाम सुरक्षित छ। अब नयाँ हिसाब सुरु गर्न सक्नुहुन्छ।');
-  }catch(e){alert('सबै डाटा मेटाउने काम पूरा भएन: '+(e.message||e)+'। कुनै भाग मेटिएको हुन सक्छ; Admin बाट Cloud Pull गरेर अवस्था जाँच्नुहोस्।');}
-  finally{isSyncing=false;}
-}
 function saveSettings(){if(!isAllowedAdmin())return;db.settings.splitMode=$('splitMode').value;saveDB();renderAll();}
-function clearAllData(){
-  if(!isAllowedAdmin()){alert('Admin Login आवश्यक छ।');return;}
-  if(!confirm('सबै लोकल डाटा खाली गर्ने हो?'))return;
-  db=defaultState();saveDB();refreshMemberSelectors();loadRegister();renderAll();
-}
-
 function attendanceButton(cls,d,s,cur,locked){
   const v=(cur===null||cur===undefined)?'':String(Number(cur));
   const label=v===''?'—':(Number(v)===1?'✓':'✕');
@@ -888,8 +893,10 @@ function renderAll(){
     }).join('')+'</table>';
 
   const credits=db.expenses.filter(e=>e.pay_type==='credit'&&!e.settled);
+  const creditGroups=new Map();
+  credits.forEach(c=>{const n=c.shop||'पसलको नाम छैन';if(!creditGroups.has(n))creditGroups.set(n,[]);creditGroups.get(n).push(c);});
   $('creditList').innerHTML=credits.length
-    ? credits.map(c=>`<div class="credit-box"><div><b>${escHtml(c.shop||'पसल')}</b> — ${escHtml(c.title)} (रु. ${(+c.amount).toFixed(0)})<br><span class="muted">${npDate(c.exp_date)} • ${escHtml(c.payer_name)}</span></div>${isAllowedAdmin()?`<button class="small blue" onclick="toggleSettle('${c.id}')">तिर्‍यो</button>`:''}</div>`).join('')
+    ? [...creditGroups.entries()].map(([shop,rows])=>`<div class="credit-box"><div><b>${escHtml(shop)}</b><br><span class="muted">${rows.length} कारोबार • बाँकी रु. ${rows.reduce((a,x)=>a+(+x.amount||0),0).toLocaleString('en-IN',{maximumFractionDigits:2})}</span></div><button class="small sec" onclick="openShopStatement(decodeURIComponent('${encodeURIComponent(shop)}'))">विवरण</button></div>`).join('')
     : '<p class="muted">बाँकी उधारो छैन।</p>';
 
   const admin=isAllowedAdmin();
@@ -904,6 +911,31 @@ function renderAll(){
         </td>
       </tr>`).join('')+'</table>'
     : '<p class="muted">यस महिनामा खर्च छैन।</p>';
+  renderShopStatement();
+}
+
+function openShopStatement(shop){
+  const panel=$('shopStatementFold');if(panel)panel.open=true;
+  const host=$('shopStatement');if(host)host.scrollIntoView({behavior:'smooth',block:'start'});
+  renderShopStatement(shop);
+}
+function renderShopStatement(preferredShop=''){
+  const host=$('shopStatement');if(!host)return;
+  const from=$('shopFrom')?.value||'',to=$('shopTo')?.value||'';
+  let rows=db.expenses.filter(e=>e.pay_type==='credit'&&(!from||e.exp_date>=from)&&(!to||e.exp_date<=to));
+  rows.sort((a,b)=>String(a.exp_date).localeCompare(String(b.exp_date)));
+  const groups=new Map();
+  rows.forEach(e=>{const n=e.shop||'पसलको नाम छैन';if(!groups.has(n))groups.set(n,[]);groups.get(n).push(e);});
+  if(!groups.size){host.innerHTML='<p class="muted">छानिएको अवधिमा उधारो कारोबार भेटिएन।</p>';return;}
+  host.innerHTML=[...groups.entries()].sort((a,b)=>a[0].localeCompare(b[0],'ne')).map(([shop,list],i)=>{
+    const total=list.reduce((a,e)=>a+(+e.amount||0),0);
+    const paid=list.filter(e=>e.settled).reduce((a,e)=>a+(+e.amount||0),0);
+    const due=total-paid;
+    return `<details class="shop-card" ${preferredShop===shop||(!preferredShop&&i===0)?'open':''}><summary>${escHtml(shop)} — बाँकी रु. ${due.toLocaleString('en-IN',{maximumFractionDigits:2})}</summary>
+      <div class="shop-meta"><span>कुल खरिद: <b>रु. ${total.toLocaleString('en-IN',{maximumFractionDigits:2})}</b></span><span>तिरेको: <b>रु. ${paid.toLocaleString('en-IN',{maximumFractionDigits:2})}</b></span><span>बाँकी: <b>रु. ${due.toLocaleString('en-IN',{maximumFractionDigits:2})}</b></span></div>
+      <div style="overflow-x:auto"><table><tr><th>मिति</th><th>सामान / विवरण</th><th>रकम</th><th>अवस्था</th></tr>${list.map(e=>`<tr><td>${npDate(e.exp_date)}</td><td>${escHtml(e.title||'')}</td><td>रु. ${(+e.amount||0).toLocaleString('en-IN',{maximumFractionDigits:2})}</td><td>${e.settled?'तिरेको':'बाँकी'}${isAllowedAdmin()&&!e.settled?`<br><button class="small blue no-print" onclick="toggleSettle('${e.id}')">तिरेको चिन्ह लगाउनुहोस्</button>`:''}</td></tr>`).join('')}</table></div>
+    </details>`;
+  }).join('');
 }
 
 function mergeCloudRows(localRows, cloudRows, keyFn){
